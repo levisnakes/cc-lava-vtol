@@ -56,6 +56,8 @@ BURNER_RESERVE_MB = 1000  -- while a lava burner still wants lava, thrusters lea
 LOW_FUEL_MB = 2000        -- land when the onboard tank drops below this
 LOW_THRUSTER_MB = 200     -- with no tank: land when a lift thruster drops below this
 
+HUD = true                -- send flight data to Smart Glasses (vtol-hud) through a wireless / ender modem
+HUD_PROTOCOL = "lavavtol-hud"
 LOG = false               -- write vtol.log (every 5 ticks) for debugging
 AUTO_UPDATE = true        -- install new versions from GitHub automatically, keeping these settings
 
@@ -78,7 +80,7 @@ end
 
 -- ============================================================ setup
 
-local VERSION = "2.4.0"
+local VERSION = "2.5.0"
 local args = { ... }
 if args[1] == "log" then LOG = true end
 
@@ -562,6 +564,20 @@ local function step(s)
     end
   end
   F.liftN, F.rearN = #lifts, #rears
+  -- attitude for the screen and the glasses HUD, in every mode
+  do
+    local q = s.orientation
+    if q and s.up then
+      local fwdL = len(fLocal) > 0 and norm(fLocal) or v3(0, 0, 1)
+      local fw = rotate(q, fwdL)
+      local right = norm(cross(fw, s.up))
+      F.att = {
+        nose = math.deg(math.asin(clamp(fw.y, -1, 1))),
+        bank = -math.deg(math.asin(clamp(right.y, -1, 1))),
+        heading = math.deg(math.atan2 and math.atan2(fw.x, -fw.z) or math.atan(fw.x, -fw.z)) % 360,
+      }
+    end
+  end
   if F.mode == "off" or not s.onShip then return end
 
   -- PLANE: rear thrusters straight from the keys, no height or position hold.
@@ -1502,6 +1518,41 @@ local function releasedOnTypewriter()
 end
 
 -- Redraws twice a second even when no flight data comes in (fuel, burners).
+-- Smart Glasses HUD: a few times a second, everything the HUD draws goes out
+-- on rednet through a wireless / ender modem (the glasses run vtol-hud).
+local function hudModem()
+  local m = peripheral.find("modem", function(_, p) return p.isWireless and p.isWireless() end)
+  if not m then return nil end
+  local name = peripheral.getName(m)
+  if not rednet.isOpen(name) then rednet.open(name) end
+  return name
+end
+
+local function hudLoop()
+  while F.running do
+    if HUD and F.st and F.st.onShip and hudModem() then
+      local s, v, a = F.st, F.vel or v3(), F.att or {}
+      local list = problems()
+      local packet = {
+        v = 1, mode = F.mode, msg = F.msg,
+        agl = s.heightAboveGround, y = s.position.y,
+        speed = len(v), climb = v.y,
+        nose = a.nose or 0, bank = a.bank or 0, heading = a.heading or 0,
+        throttle = F.throttle or 0, rear = F.rear or 0,
+        boost = F.held and ((keys.leftCtrl and F.held[keys.leftCtrl]) or (keys.rightCtrl and F.held[keys.rightCtrl])) and true or false,
+        assist = F.assist or 0, lift = s.hoverThrottle, fbw = F.autoLevel,
+        lava = F.tankMb, diesel = F.burnerFuelMb,
+        bankT = F.bankT, pitchT = F.pitchT,
+        target = F.target and { x = F.target.x, y = F.target.y, z = F.target.z } or nil,
+        pos = { x = s.position.x, y = s.position.y, z = s.position.z },
+        warn = list[1], warnN = #list,
+      }
+      pcall(rednet.broadcast, packet, HUD_PROTOCOL)
+    end
+    sleep(0.1)
+  end
+end
+
 local function screenLoop()
   local hadTypewriter = false
   while F.running do
@@ -1680,7 +1731,7 @@ term.clear()
 draw()
 
 -- whatever happens (error, Ctrl+T, Q), the thrusters are cut right away
-local okRun, runErr = pcall(parallel.waitForAny, flightLoop, keyLoop, fuelLoop, screenLoop, flapLoop, updateLoop)
+local okRun, runErr = pcall(parallel.waitForAny, flightLoop, keyLoop, fuelLoop, screenLoop, flapLoop, hudLoop, updateLoop)
 pcall(fc.setAllThrust, 0)
 for _, ch in ipairs(CHANNELS) do writeChannel(ch.id, 0) end
 if logf then logf.close() end

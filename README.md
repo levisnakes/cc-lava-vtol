@@ -56,3 +56,17 @@ The typewriter's keys go to this computer, and the computer drives the flaps thr
 - **W / S** (wings level): nose up / down to `PITCH_MAX` (25). Let go and it holds the height it is at.
 - **UP / DOWN**: throttle; **CTRL**: boost. **H**: hover again.
 - FLY-BY-WIRE OFF (button): W/S/A/D move the flaps directly.
+
+## Smart Glasses HUD
+
+`hud.lua` runs on Advanced Peripherals Smart Glasses (Overlay Module + ender modem upgrade) and draws a flight HUD from the data `vtol.lua` broadcasts on rednet (`HUD_PROTOCOL`, "lavavtol-hud"). The plane's computer needs a **wireless or ender modem** for that.
+
+On the glasses:
+
+```
+wget https://raw.githubusercontent.com/levisnakes/cc-lava-vtol/main/hud.lua startup.lua
+```
+
+![HUD](docs/hud.png)
+
+Artificial horizon with a pitch ladder, bank, heading, speed and climb, height above ground and altitude, mode, throttle (+ BOOST), lift assist, fly-by-wire, fuel, and the plane's first warning. "NO LINK" when nothing has arrived for 1.5 s.
