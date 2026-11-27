@@ -33,7 +33,8 @@ Anything stopping a good flight shows in red under the panels, in plain words. T
 | L | land |
 | M | manual (hovering): W/S forward speed, A/D sideways, R/F up/down 5, STOP button stops |
 | B | pick which Liquid Burner(s) get diesel (saved) |
-| SPACE / CTRL (hold) | **PLANE mode**: no height hold, rear thrust at `SPACE_LEVEL` / `CTRL_LEVEL`. Below `PLANE_ASSIST_SPEED` the lift thrusters only stop it sinking and keep it level, fading out as the wings take over. Let go = rear off (glide). H = hover again. Works from a Linked Typewriter on the network (bind the keys to a frequency) or the keyboard |
+| UP / DOWN | **PLANE mode** throttle, 0-15 in steps; it stays where you set it (3 is level cruise for the CMP lava plane). Below `PLANE_ASSIST_SPEED` the lift thrusters only stop it sinking and keep it level, fading out as the wings take over. H = hover again (throttle back to 0) |
+| CTRL (hold) | full boost (`CTRL_LEVEL`), back to the set throttle when let go. SPACE (hold) = `SPACE_LEVEL`. Bind the arrows, CTRL and SPACE on the Linked Typewriter to spare frequencies |
 | O | thrusters off |
 | Q | quit (thrusters off) |
 

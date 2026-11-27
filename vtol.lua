@@ -8,6 +8,8 @@
 --   nose (vertical and rear thrust make no yaw), so the plane slides toward
 --   targets that are not dead ahead.
 --
+-- Plane: UP / DOWN arrows set the rear throttle (0-15, it stays put), CTRL
+--         held = full boost; any of them switches to PLANE mode.
 -- Keys:  T take off   G go to (x z, or x y z, ~ = relative)   H hover here
 --        L land       M manual   O off   Q quit
 -- Manual: W/S forward speed   A/D sideways speed   R/F up/down 5 m
@@ -75,7 +77,7 @@ end
 
 -- ============================================================ setup
 
-local VERSION = "2.1.0"
+local VERSION = "2.2.0"
 local args = { ... }
 if args[1] == "log" then LOG = true end
 
@@ -222,7 +224,7 @@ end
 
 local function setMode(m, why)
   F.mode, F.msg, F.touch = m, why or m, 0
-  if m ~= "plane" then F.held = {} end
+  if m ~= "plane" then F.held, F.throttle = {}, 0 end
   if m == "off" then
     F.target = nil
     pcall(fc.setAllThrust, 0)
@@ -293,24 +295,36 @@ local function throttleKeys()
 end
 
 -- rear throttle 0..1 from the strongest key held
+-- the set throttle (arrow keys), or a held key's level if that is higher
 local function planeThrottle()
-  local level = 0
+  local level = F.throttle or 0
   for code, on in pairs(F.held or {}) do
     if on then level = math.max(level, throttleKeys()[code] or 0) end
   end
   return clamp(level / 15, 0, 1)
 end
 
-local function throttleDown(code)
+local function enterPlane()
   if F.mode == "off" or F.mode == "land" then
-    F.msg = "take off first (T), then SPACE / CTRL"
-    return
+    F.msg = "take off first (T), then UP / SPACE / CTRL"
+    return false
   end
   if F.mode ~= "plane" then
-    F.held = {}
-    setMode("plane", "PLANE: hover off - H to hover again")
+    F.held, F.throttle = {}, 0
+    setMode("plane", "PLANE: UP/DOWN throttle, CTRL boost, H hover")
   end
-  F.held[code] = true
+  return true
+end
+
+local function throttleDown(code)
+  if enterPlane() then F.held[code] = true end
+end
+
+-- UP / DOWN arrows: set the throttle one step; it stays where it is put
+local function stepThrottle(delta)
+  if delta > 0 and not enterPlane() then return end
+  if F.mode ~= "plane" then return end
+  F.throttle = clamp((F.throttle or 0) + delta, 0, 15)
 end
 
 local function throttleUp(code)
@@ -1052,10 +1066,14 @@ local function draw()
   -- buttons
   if F.mode == "plane" then
     local level = math.floor(F.rear * 15 + 0.5)
-    at(2, 16, "Rear thrust", colours.orange)
-    bar(14, 16, 15, F.rear, colours.orange)
-    at(30, 16, string.format("%2d/15  lift %3d%%", level, math.floor((F.assist or 0) * 100 + 0.5)),
-      (F.assist or 0) > 0 and colours.yellow or colours.orange)
+    local boost = F.held and ((keys.leftCtrl and F.held[keys.leftCtrl]) or (keys.rightCtrl and F.held[keys.rightCtrl])) or false
+    at(2, 16, "Throttle", colours.orange)
+    bar(11, 16, 15, F.rear, boost and colours.red or colours.orange)
+    at(27, 16, string.format("%2d/15", level), boost and colours.red or colours.orange)
+    if boost then at(33, 16, "BOOST", colours.red) end
+    if (F.assist or 0) > 0 then
+      at(40, 16, string.format("lift %3d%%", math.floor(F.assist * 100 + 0.5)), colours.yellow)
+    end
     if next(flapOut) then
       local function sgn(v) v = math.floor(v + 0.5) return (v > 0 and "+" or "") .. v end
       at(2, 17, string.format("Flaps  pitch %s  roll %s    nose %s  wing %s",
@@ -1314,6 +1332,9 @@ local function keyLoop()
       if ch == " " then ch = nil end -- space is handled as a held key below
       -- in PLANE mode the flap letters only move flaps
       if ch and F.mode == "plane" and keys[ch] and flapKeys()[keys[ch]] then ch = nil end
+    elseif ev == "key" and (a == keys.up or a == keys.down) then
+      stepThrottle(a == keys.up and 1 or -1)   -- held keyboard keys repeat, so holding ramps it
+      draw()
     elseif ev == "key" and throttleKeys()[a] then
       if not (F.held and F.held[a]) then throttleDown(a) draw() end
     elseif ev == "key" and F.mode == "plane" and flapKeys()[a] then
