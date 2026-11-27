@@ -16,7 +16,9 @@ RED = 0xFF4D4D
 DIM = 0x9FB8C8
 PANEL = 0x061018                -- dark glass behind the instruments
 PIXELS_PER_DEGREE = 3           -- how far the horizon moves per degree of nose up/down
-LINK_TIMEOUT = 1.5              -- seconds without data before "NO LINK"
+LINK_TIMEOUT = 3                -- seconds without data before "NO LINK"
+GUI_W = nil                     -- screen size in GUI units (window / GUI scale); nil = ask the glasses
+GUI_H = nil                     --   e.g. 640 x 345 for 1920 x 1080 at GUI scale 3
 AUTO_UPDATE = true              -- install new versions from GitHub automatically, keeping these settings
 
 -- Settings in /config.lua override the ones above. Use it for anything you
@@ -38,7 +40,7 @@ end
 
 -- ============================================================ overlay
 
-local VERSION = "2.0.1"
+local VERSION = "2.1.0"
 local OVERLAY = "advancedperipherals:overlay"
 
 local glasses = peripheral.find("smart_glasses")
@@ -59,6 +61,7 @@ local function unpack2(a, b) if type(a) == "table" then return a[1], a[2] end re
 -- getGuiSize gives the window in real pixels plus the GUI scale; the overlay
 -- draws in GUI-scaled units. The size is 0 until the client has sent it.
 local function guiSize()
+  if GUI_W and GUI_H then return GUI_W, GUI_H end
   local a, b, c = ov.getGuiSize()
   if type(a) == "table" then a, b, c = a[1], a[2], a[3] end
   if not a or not b or a <= 0 or b <= 0 then return nil end
@@ -69,12 +72,19 @@ end
 local W, H, cx, cy
 do
   local w, h
-  for _ = 1, 40 do                  -- up to 10 s for the client to report its window
+  -- the glasses only send the window size when it changes, so it may never
+  -- come: wait a moment, then assume 1080p at GUI scale 3 and keep asking
+  for _ = 1, 8 do
     w, h = guiSize()
     if w then break end
     sleep(0.25)
   end
-  W, H = w or 427, h or 240
+  W, H = w or 640, h or 345
+  if not w then
+    print("No screen size from the glasses yet:")
+    print("using 640x345. Resize the window or set")
+    print("GUI_W / GUI_H at the top of this file.")
+  end
   cx, cy = math.floor(W / 2), math.floor(H / 2)
 end
 
@@ -218,7 +228,7 @@ local MODES = {
   off = "PARKED", takeoff = "TAKEOFF", hover = "HOVER", ["goto"] = "AUTO", land = "LANDING",
   manual = "MANUAL", level = "LEVEL", plane = "PLANE",
 }
-local data, lastData = nil, -math.huge
+local data, lastData, packets = nil, -math.huge, 0
 
 local function num(n, f) return n and string.format(f, n) or "--" end
 local function right(obj, xRight, s) props(obj, { content = s, x = xRight - textW(s) }) end
@@ -257,11 +267,16 @@ local function drawTape(heading)
 end
 
 local function draw()
-  local now = os.clock()
+  local now = os.epoch("utc") / 1000
   local linked = data ~= nil and now - lastData < LINK_TIMEOUT
   local blink = math.floor(now * 3) % 2 == 0
   show(O.link, not linked)
   show(O.linkBg, not linked)
+  if not linked then
+    local msg = data and string.format("NO LINK %ds", math.min(99, math.floor(now - lastData))) or "NO LINK"
+    props(O.link, { content = msg, x = cx - textW(msg) / 2 + 1 })
+    props(O.linkBg, { x = cx - textW(msg) / 2 - 6, sizeX = textW(msg) + 12 })
+  end
   if not data then
     show(O.warn, false) show(O.warnBg, false) show(O.ab, false) show(O.abText, false)
     ov.update()
@@ -340,7 +355,8 @@ local function receiveLoop()
   while true do
     local _, msg = rednet.receive(HUD_PROTOCOL, 1)
     if type(msg) == "table" and msg.v == 1 then
-      data, lastData = msg, os.clock()
+      data, lastData = msg, os.epoch("utc") / 1000
+      packets = packets + 1
     end
   end
 end
@@ -355,6 +371,17 @@ local function checkSize()
     W, H = w, h
     cx, cy = math.floor(W / 2), math.floor(H / 2)
     build()
+  end
+end
+
+local function statusLoop()
+  local last = 0
+  while true do
+    sleep(2)
+    term.setCursorPos(1, 4)
+    term.clearLine()
+    term.write(string.format("data: %.1f / s   screen %dx%d", (packets - last) / 2, W, H))
+    last = packets
   end
 end
 
@@ -532,7 +559,7 @@ term.clear()
 term.setCursorPos(1, 1)
 print("Lava VTOL HUD " .. VERSION)
 print("listening on " .. HUD_PROTOCOL)
-local okRun, err = pcall(parallel.waitForAny, receiveLoop, drawLoop, updateLoop)
+local okRun, err = pcall(parallel.waitForAny, receiveLoop, drawLoop, statusLoop, updateLoop)
 pcall(ov.clear)
 pcall(ov.update)
 if not okRun then printError(err) end
