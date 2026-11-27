@@ -77,7 +77,7 @@ end
 
 -- ============================================================ setup
 
-local VERSION = "2.2.0"
+local VERSION = "2.2.1"
 local args = { ... }
 if args[1] == "log" then LOG = true end
 
@@ -792,7 +792,8 @@ local function fuelSources(fluid)
   fluid = fluid or FUEL
   local names = {}
   if FUEL_TANK and fluid == FUEL then
-    if peripheral.isPresent(FUEL_TANK) then names[1] = FUEL_TANK end
+    F.fuelTankMissing = not peripheral.isPresent(FUEL_TANK)
+    if not F.fuelTankMissing then names[1] = FUEL_TANK end
   else
     local seen = {}
     for _, name in ipairs(peripheral.getNames()) do
@@ -961,7 +962,9 @@ local function problems()
   if s.hoverThrottle and s.hoverThrottle > 0.95 then
     out[#out + 1] = string.format("Too heavy: needs %d%% lift, max is 100%%", math.floor(s.hoverThrottle * 100 + 0.5))
   end
-  if F.tankMb == nil then out[#out + 1] = "No lava tank on the network"
+  if F.tankMb == nil and FUEL_TANK and F.fuelTankMissing then
+    out[#out + 1] = "FUEL_TANK " .. FUEL_TANK .. " not found: set nil"
+  elseif F.tankMb == nil then out[#out + 1] = "No tank on the network: modem on it, red"
   elseif F.lowFuel then out[#out + 1] = "Lava is low: refill the tank" end
   if (F.burnerN or 0) > 0 then
     local any = false
