@@ -25,6 +25,7 @@ MANUAL_STEP = 2           -- W/S/A/D change the manual speed by this much
 SPACE_LEVEL = 10          -- holding SPACE: rear thrust at this level (0-15) and PLANE mode
 CTRL_LEVEL = 15           -- holding CTRL: rear thrust at this level (0-15) and PLANE mode
 PLANE_ASSIST_SPEED = 90   -- PLANE mode: below this speed the lift thrusters stop it sinking (0 = never)
+TURN_BOOST = 1.0          -- PLANE mode: lift thrusters push into the turn while A / D are held (0 = off, 1 = full)
 
 -- Flaps (PLANE mode). Typewriter keys -> this computer -> Redstone Links
 -- (on Redstone Relays) -> Analog Compact Flap Bearings. Set up with FLAPS.
@@ -34,10 +35,10 @@ NOSE_DOWN_KEY = "s"       -- elevator: nose down
 ROLL_LEFT_KEY = "a"       -- ailerons
 ROLL_RIGHT_KEY = "d"
 FLAP_LEVEL = 15           -- signal sent while a flap key is held (0-15)
-AUTO_LEVEL = false        -- start with auto-level on (AUTO LEVEL button toggles it)
-LEVEL_P = 1.5             -- auto-level: signal per degree of lean
-LEVEL_D = 0.6             -- auto-level: signal per degree/second of turning
-PITCH_TRIM = 0            -- auto-level holds the nose this many degrees up
+FLY_BY_WIRE = true        -- W/S/A/D ask for an angle and it flies there (FBW button toggles); off = keys move flaps
+BANK_MAX = 80             -- fly-by-wire: A / D bank this far (degrees) - banking is how it turns
+PITCH_MAX = 25            -- fly-by-wire: W / S pitch the nose this far up / down
+PITCH_TRIM = 2            -- fly-by-wire: nose angle it holds with nothing pressed (level flight)
 MAX_TILT = 12             -- degrees the plane may lean to move or brake
 SAFETY_TILT = 40          -- above this it drops everything and levels out
 CLIMB_SPEED = 6
@@ -77,7 +78,7 @@ end
 
 -- ============================================================ setup
 
-local VERSION = "2.3.1"
+local VERSION = "2.4.0"
 local args = { ... }
 if args[1] == "log" then LOG = true end
 
@@ -362,7 +363,7 @@ do
     if type(data) == "table" then flapOut = data end
   end
 end
-F.autoLevel = AUTO_LEVEL
+F.autoLevel = FLY_BY_WIRE
 F.flap = { pitch = 0, roll = 0 }   -- wanted signal per axis, -15..15
 
 local function saveFlaps()
@@ -393,28 +394,60 @@ local function pilotFlaps()
   return out
 end
 
--- Called every flight tick in PLANE mode: pilot keys win on their axis;
--- otherwise auto-level (if on) steers the wings level and the nose to trim.
+-- Fly-by-wire gains (tuned on the CMP lava plane in the Sable sim)
+local FBW_ANGLE = 2.5     -- deg/s of turn wanted per degree off target
+local FBW_MAX_RATE = 45   -- fastest pitch / roll it asks for, deg/s
+local FBW_FLAP = 0.6      -- flap signal per deg/s the turn rate is off
+local FBW_THRUST = 5.0    -- lift-thruster help (1/s) while they are on, below PLANE_ASSIST_SPEED
+local HOLD_GAIN = 0.5     -- fly-by-wire height hold: degrees of nose per block/s of climb or sink
+local HOLD_I = 0.3        -- ... and how fast it learns the nose angle that flies level (deg per block of drift)
+
+-- Called every flight tick in PLANE mode, before the thrusters are mixed.
+-- Fly-by-wire (on): W/S ask for PITCH_MAX nose up/down, A/D for BANK_MAX of
+-- bank, nothing held = level. The flaps chase the turn rate that gets there,
+-- and the result goes in F.fbw so the lift thrusters can help the same way
+-- while they are still on. Off: the keys move the flaps directly.
+-- Signs: pitch + = nose up, bank + = right wing down (roll right).
 local function planeFlaps(s, fLocal, dt)
   local q = s.orientation
-  local fwd = len(fLocal) > 0 and norm(fLocal) or v3(0, 0, 1)
-  local fw = rotate(q, fwd)
+  local fwdL = len(fLocal) > 0 and norm(fLocal) or v3(0, 0, 1)
+  local rightL = norm(cross(fwdL, v3(0, 1, 0)))           -- the right wing, ship frame
+  local fw = rotate(q, fwdL)
   local right = norm(cross(fw, s.up))                     -- the right wing, in the world
   local noseUp = math.deg(math.asin(clamp(fw.y, -1, 1)))
-  local rightUp = math.deg(math.asin(clamp(right.y, -1, 1)))
-  local pRate = F.prevNose and (noseUp - F.prevNose) / dt or 0
-  local rRate = F.prevRight and (rightUp - F.prevRight) / dt or 0
-  F.prevNose, F.prevRight = noseUp, rightUp
-  F.noseUp, F.rightUp = noseUp, rightUp
+  local bank = -math.deg(math.asin(clamp(right.y, -1, 1)))
+  local w = s.bodyAngularVelocity or v3()
+  local pRate = math.deg(dot(w, rightL))                  -- + = nose coming up
+  local rRate = math.deg(dot(w, fwdL))                    -- + = rolling right
+  F.noseUp, F.rightUp, F.bank = noseUp, -bank, bank
 
   local pilot = pilotFlaps()
   local want = { pitch = 0, roll = 0 }
+  F.fbw = nil
   if F.autoLevel then
-    -- nose too high -> nose down; right wing high -> roll right
-    want.pitch = -(LEVEL_P * (noseUp - PITCH_TRIM) + LEVEL_D * pRate)
-    want.roll = LEVEL_P * rightUp + LEVEL_D * rRate
+    -- W / S: nose up / down. Neither: hold the height (nose set to cancel any
+    -- climb or sink), so turns stay level and it stays where you leave it.
+    local pitchT
+    local vz = F.vel and F.vel.y or 0
+    -- while A / D bank it, the turn comes from the bank (and the lift
+    -- thrusters pushing into it); moving the nose only spoils it (sim: 10 deg/s
+    -- turning with D, 6 with D + W), so W / S wait until the wings are level
+    if pilot.pitch and not pilot.roll then
+      pitchT = PITCH_TRIM + PITCH_MAX * clamp(pilot.pitch / FLAP_LEVEL, -1, 1)
+    else
+      F.holdI = clamp((F.holdI or 0) - HOLD_I * vz * dt, -PITCH_MAX, PITCH_MAX)
+      pitchT = PITCH_TRIM + clamp(-HOLD_GAIN * vz + F.holdI, -PITCH_MAX, PITCH_MAX)
+    end
+    local bankT = BANK_MAX * clamp((pilot.roll or 0) / FLAP_LEVEL, -1, 1)
+    local pRateT = clamp(FBW_ANGLE * (pitchT - noseUp), -FBW_MAX_RATE, FBW_MAX_RATE)
+    local rRateT = clamp(FBW_ANGLE * (bankT - bank), -FBW_MAX_RATE, FBW_MAX_RATE)
+    want.pitch = FBW_FLAP * (pRateT - pRate)
+    want.roll = FBW_FLAP * (rRateT - rRate)
+    F.fbw = { right = rightL, fwd = fwdL, pitch = math.rad(pRateT - pRate), roll = math.rad(rRateT - rRate) }
+    F.pitchT, F.bankT = pitchT, bankT
+  else
+    for axis, v in pairs(pilot) do want[axis] = v end
   end
-  for axis, v in pairs(pilot) do want[axis] = v end
   for axis, v in pairs(want) do want[axis] = clamp(v, -15, 15) end
   F.flap = want
 end
@@ -548,24 +581,38 @@ local function step(s)
     local fade = 0
     if PLANE_ASSIST_SPEED > 0 then fade = clamp((PLANE_ASSIST_SPEED - airspeed) / (0.25 * PLANE_ASSIST_SPEED), 0, 1) end
     F.assist = fade
-    if fade > 0 and #lifts > 0 then
-      local lift = math.max(0, m * (g - 2.5 * F.vel.y)) * fade / math.max(up.y, 0.5)
-      local e = rotate(q, cross(up, v3(0, 1, 0)), true)
-      local w = s.bodyAngularVelocity
-      local I = s.inertia or v3(m * 4, m * 4, m * 4)
-      local kp, kd = ATT_W * ATT_W, 2 * ATT_Z * ATT_W
-      local tx = I.x * (kp * e.x - kd * w.x) * fade
-      local tz = I.z * (kp * e.z - kd * w.z) * fade
+    planeFlaps(s, fLocal, dt)
+    -- turn boost: while A / D are held, the lift thrusters push along the
+    -- banked "up", which points into the turn - a much tighter turn at speed
+    local turning = F.fbw and F.bankT and math.abs(F.bankT) > 1 and TURN_BOOST > 0
+    local boost = 0
+    if turning then
+      local liftMax = 0
+      for _, t in ipairs(lifts) do liftMax = liftMax + t.maxForce end
+      boost = TURN_BOOST * liftMax * math.abs(math.sin(math.rad(F.bank or 0)))
+    end
+    local share = math.max(fade, turning and 1 or 0)   -- how much the thrusters steer too
+    if share > 0 and #lifts > 0 then
+      -- stop it sinking (never push it up), and turn it the way fly-by-wire
+      -- wants, so the lift thrusters help the pilot instead of holding it level
+      local lift = math.max(0, m * (g - 2.5 * F.vel.y)) * fade / math.max(up.y, 0.5) + boost
+      local tx, tz = 0, 0
+      if F.fbw then
+        local I = s.inertia or v3(m * 4, m * 4, m * 4)
+        local function inertiaAbout(a) return I.x * a.x * a.x + I.y * a.y * a.y + I.z * a.z * a.z end
+        local T = add(mul(F.fbw.right, inertiaAbout(F.fbw.right) * FBW_THRUST * F.fbw.pitch),
+                      mul(F.fbw.fwd, inertiaAbout(F.fbw.fwd) * FBW_THRUST * F.fbw.roll))
+        tx, tz = T.x * share, T.z * share
+      end
       for _, t in ipairs(rears) do            -- the rear thrust's own pitch/roll torque
         local rt = mul(cross(t.offset, t.direction), t.maxForce * tr)
-        tx, tz = tx - rt.x * fade, tz - rt.z * fade
+        tx, tz = tx - rt.x * share, tz - rt.z * share
       end
       local thr = mixLift(lifts, lift, tx, tz, 0)
       for j, t in ipairs(lifts) do cmd[t.index] = thr[j] end
     end
     F.rear = tr
     fc.setThrusts(cmd)
-    planeFlaps(s, fLocal, dt)
     return
   end
 
@@ -1126,7 +1173,7 @@ local function draw()
     local x = 2
     x = button(x, H - 1, "HOVER AGAIN H", colours.lime, "h")
     x = button(x, H - 1, "LAND L", colours.yellow, "l")
-    button(x, H - 1, "AUTO LEVEL " .. (F.autoLevel and "ON" or "OFF"), F.autoLevel and colours.lime or colours.grey, "auto")
+    button(x, H - 1, "FLY-BY-WIRE " .. (F.autoLevel and "ON" or "OFF"), F.autoLevel and colours.lime or colours.grey, "auto")
     button(2, H, "STOP O  (drops it!)", colours.red, "o")
   elseif F.mode == "manual" then
     at(2, 16, string.format("Forward %d  Sideways %d  Height %.0f", F.vF, F.vS, F.target and F.target.y or 0), colours.cyan)
@@ -1242,7 +1289,7 @@ local function pickOutput(ch)
   saveFlaps()
 end
 
--- FLAPS: every channel with where it goes, TEST pulses one, AUTO LEVEL toggles.
+-- FLAPS: every channel with where it goes, TEST pulses one, FLY-BY-WIRE toggles.
 local function flapSetup()
   while true do
     local act = tapPage(function(W, H)
@@ -1255,7 +1302,7 @@ local function flapSetup()
         local x = button(9, y, (ch.label .. string.rep(" ", 19)):sub(1, 19), colours.lightGrey, "set:" .. ch.id)
         at(x, y, ("[" .. ch.key:upper() .. "] " .. outputText(o)):sub(1, W - x), o and colours.white or colours.red)
       end
-      button(2, 13, "AUTO LEVEL: " .. (F.autoLevel and "ON " or "OFF"), F.autoLevel and colours.lime or colours.grey, "auto")
+      button(2, 13, "FLY-BY-WIRE: " .. (F.autoLevel and "ON " or "OFF"), F.autoLevel and colours.lime or colours.grey, "auto")
       at(2, 15, "TEST sends 15 for 1 s: check the flap moves", colours.lightGrey)
       at(2, 16, "the way its name says.", colours.lightGrey)
       button(2, H, "DONE", colours.lime, "done")
@@ -1398,7 +1445,7 @@ local function keyLoop()
     elseif ch == "o" then setMode("off", "stopped: thrusters off")
     elseif ch == "auto" then
       F.autoLevel = not F.autoLevel
-      F.msg = "auto-level " .. (F.autoLevel and "ON" or "OFF")
+      F.msg = "fly-by-wire " .. (F.autoLevel and "ON" or "OFF")
     elseif ch == "p" and F.mode ~= "plane" and F.mode ~= "manual" then
       -- not in PLANE mode: the setup pages would swallow the flying keys
       F.picking = true

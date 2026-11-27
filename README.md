@@ -49,3 +49,10 @@ The typewriter's keys go to this computer, and the computer drives the flaps thr
 - Tap **FLAPS** (while hovering or parked) to set where each link is and **TEST** it. Turn **AUTO LEVEL** on there or in PLANE mode: it holds the wings level and the nose at `PITCH_TRIM`; a held key always wins on its axis.
 
 ![Flaps setup](docs/flaps.png)
+
+## Flying in PLANE mode (fly-by-wire, on by default)
+
+- **A / D**: bank up to `BANK_MAX` (80). Banking is how it turns; while A/D are held the lift thrusters push into the turn (`TURN_BOOST`) and it holds its height. Sim on the CMP lava plane: about 10 deg/s at cruise, 15 deg/s slow, 20 deg/s very slow.
+- **W / S** (wings level): nose up / down to `PITCH_MAX` (25). Let go and it holds the height it is at.
+- **UP / DOWN**: throttle; **CTRL**: boost. **H**: hover again.
+- FLY-BY-WIRE OFF (button): W/S/A/D move the flaps directly.
