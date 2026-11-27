@@ -33,7 +33,7 @@ Anything stopping a good flight shows in red under the panels, in plain words. T
 | L | land |
 | M | manual (hovering): W/S forward speed, A/D sideways, R/F up/down 5, STOP button stops |
 | B | pick which Liquid Burner(s) get diesel (saved) |
-| SPACE / CTRL (hold) | **PLANE mode**: lift thrusters off, rear thrust at `SPACE_LEVEL` (10) / `CTRL_LEVEL` (15). Let go = rear off (glide). H = hover again. Works from a Linked Typewriter on the network (bind the keys to a frequency) or the keyboard |
+| SPACE / CTRL (hold) | **PLANE mode**: no height hold, rear thrust at `SPACE_LEVEL` / `CTRL_LEVEL`. Below `PLANE_ASSIST_SPEED` the lift thrusters only stop it sinking and keep it level, fading out as the wings take over. Let go = rear off (glide). H = hover again. Works from a Linked Typewriter on the network (bind the keys to a frequency) or the keyboard |
 | O | thrusters off |
 | Q | quit (thrusters off) |
 

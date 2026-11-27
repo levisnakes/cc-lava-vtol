@@ -22,6 +22,7 @@ CRUISE_SPEED = 25         -- top speed for G (blocks/s)
 MANUAL_STEP = 2           -- W/S/A/D change the manual speed by this much
 SPACE_LEVEL = 10          -- holding SPACE: rear thrust at this level (0-15) and PLANE mode
 CTRL_LEVEL = 15           -- holding CTRL: rear thrust at this level (0-15) and PLANE mode
+PLANE_ASSIST_SPEED = 90   -- PLANE mode: below this speed the lift thrusters stop it sinking (0 = never)
 
 -- Flaps (PLANE mode). Typewriter keys -> this computer -> Redstone Links
 -- (on Redstone Relays) -> Analog Compact Flap Bearings. Set up with FLAPS.
@@ -74,7 +75,7 @@ end
 
 -- ============================================================ setup
 
-local VERSION = "2.0.1"
+local VERSION = "2.1.0"
 local args = { ... }
 if args[1] == "log" then LOG = true end
 
@@ -505,13 +506,38 @@ local function step(s)
   F.liftN, F.rearN = #lifts, #rears
   if F.mode == "off" or not s.onShip then return end
 
-  -- PLANE: lift thrusters off, rear thrusters straight from the keys. Sent
-  -- every tick like any other mode, so the Flight Controller never times out.
+  -- PLANE: rear thrusters straight from the keys, no height or position hold.
+  -- Below PLANE_ASSIST_SPEED the lift thrusters only stop it sinking and keep
+  -- it level while the wings are too slow to carry it; they fade out as the
+  -- speed builds and are off above it. Sent every tick like any other mode,
+  -- so the Flight Controller never times out.
   if F.mode == "plane" then
     local tr = planeThrottle()
     local cmd = {}
     for _, t in ipairs(s.thrusters) do cmd[t.index] = 0 end
     for _, t in ipairs(rears) do cmd[t.index] = tr end
+
+    local q, up, m, g = s.orientation, s.up, s.mass, s.gravity
+    local fw = rotate(q, len(fLocal) > 0 and norm(fLocal) or v3(0, 0, 1))
+    local airspeed = dot(F.vel, fw)
+    local fade = 0
+    if PLANE_ASSIST_SPEED > 0 then fade = clamp((PLANE_ASSIST_SPEED - airspeed) / (0.25 * PLANE_ASSIST_SPEED), 0, 1) end
+    F.assist = fade
+    if fade > 0 and #lifts > 0 then
+      local lift = math.max(0, m * (g - 2.5 * F.vel.y)) * fade / math.max(up.y, 0.5)
+      local e = rotate(q, cross(up, v3(0, 1, 0)), true)
+      local w = s.bodyAngularVelocity
+      local I = s.inertia or v3(m * 4, m * 4, m * 4)
+      local kp, kd = ATT_W * ATT_W, 2 * ATT_Z * ATT_W
+      local tx = I.x * (kp * e.x - kd * w.x) * fade
+      local tz = I.z * (kp * e.z - kd * w.z) * fade
+      for _, t in ipairs(rears) do            -- the rear thrust's own pitch/roll torque
+        local rt = mul(cross(t.offset, t.direction), t.maxForce * tr)
+        tx, tz = tx - rt.x * fade, tz - rt.z * fade
+      end
+      local thr = mixLift(lifts, lift, tx, tz, 0)
+      for j, t in ipairs(lifts) do cmd[t.index] = thr[j] end
+    end
     F.rear = tr
     fc.setThrusts(cmd)
     planeFlaps(s, fLocal, dt)
@@ -1028,7 +1054,8 @@ local function draw()
     local level = math.floor(F.rear * 15 + 0.5)
     at(2, 16, "Rear thrust", colours.orange)
     bar(14, 16, 15, F.rear, colours.orange)
-    at(30, 16, string.format("%2d/15  SPC %d CTRL %d", level, SPACE_LEVEL, CTRL_LEVEL), colours.orange)
+    at(30, 16, string.format("%2d/15  lift %3d%%", level, math.floor((F.assist or 0) * 100 + 0.5)),
+      (F.assist or 0) > 0 and colours.yellow or colours.orange)
     if next(flapOut) then
       local function sgn(v) v = math.floor(v + 0.5) return (v > 0 and "+" or "") .. v end
       at(2, 17, string.format("Flaps  pitch %s  roll %s    nose %s  wing %s",
