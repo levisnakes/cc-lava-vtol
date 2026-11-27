@@ -45,7 +45,7 @@ DESCENT_SPEED = 4
 LAND_SPEED_LOW = 0.6      -- touchdown speed
 REAR_MAX = 1.0            -- most the rear thrusters may be throttled to
 
-FUEL_TANK = nil           -- the lava tank (basins drain into it, thrusters fuel from it); nil = any tank with lava
+LAVA_TANK = "create:fluid_tank" -- the lava tank: a peripheral name, or a type (first of it found); nil = any tank with lava
 FUEL = "minecraft:lava"
 DIESEL = "createdieselgenerators:diesel"
 DIESEL_BURNERS = nil      -- burners that get diesel, e.g. { "createpropulsion:liquid_burner_block_entity_3" }; nil = the ones picked with B
@@ -77,7 +77,7 @@ end
 
 -- ============================================================ setup
 
-local VERSION = "2.2.1"
+local VERSION = "2.3.0"
 local args = { ... }
 if args[1] == "log" then LOG = true end
 
@@ -723,7 +723,21 @@ local function isBasin(name)
   return false
 end
 
--- Basins and the tank their lava goes into. The tank is FUEL_TANK, or the
+-- The lava tank LAVA_TANK points at: that exact peripheral, or the first one
+-- of that type (e.g. "create:fluid_tank" = the plane's one Create tank).
+-- Returns nil if LAVA_TANK is set but nothing matches.
+local function lavaTankName()
+  if not LAVA_TANK then return nil end
+  if peripheral.isPresent(LAVA_TANK) then return LAVA_TANK end
+  local names = peripheral.getNames()
+  table.sort(names)
+  for _, name in ipairs(names) do
+    if peripheral.hasType(name, LAVA_TANK) then return name end
+  end
+  return nil
+end
+
+-- Basins and the tank their lava goes into. The tank is LAVA_TANK, or the
 -- fluid block (not a basin, burner or thruster) already holding the most lava.
 -- A tank holding something else (the diesel tank) is never picked.
 local function basinsAndStore()
@@ -735,7 +749,7 @@ local function basinsAndStore()
         and not isBurner(name) then
         if isBasin(name) then
           basins[#basins + 1] = name
-        elseif not FUEL_TANK then
+        elseif not LAVA_TANK then
           local mb, other = fluidIn(name, FUEL)
           mb = mb or 0
           if not other and mb > best then store, best = name, mb end
@@ -743,7 +757,7 @@ local function basinsAndStore()
       end
     end
   end
-  if FUEL_TANK then store = peripheral.isPresent(FUEL_TANK) and FUEL_TANK or nil end
+  if LAVA_TANK then store = lavaTankName() end
   return basins, store
 end
 
@@ -791,9 +805,10 @@ end
 local function fuelSources(fluid)
   fluid = fluid or FUEL
   local names = {}
-  if FUEL_TANK and fluid == FUEL then
-    F.fuelTankMissing = not peripheral.isPresent(FUEL_TANK)
-    if not F.fuelTankMissing then names[1] = FUEL_TANK end
+  if LAVA_TANK and fluid == FUEL then
+    local tank = lavaTankName()
+    F.fuelTankMissing = tank == nil
+    if tank then names[1] = tank end
   else
     local seen = {}
     for _, name in ipairs(peripheral.getNames()) do
@@ -962,8 +977,8 @@ local function problems()
   if s.hoverThrottle and s.hoverThrottle > 0.95 then
     out[#out + 1] = string.format("Too heavy: needs %d%% lift, max is 100%%", math.floor(s.hoverThrottle * 100 + 0.5))
   end
-  if F.tankMb == nil and FUEL_TANK and F.fuelTankMissing then
-    out[#out + 1] = "FUEL_TANK " .. FUEL_TANK .. " not found: set nil"
+  if F.tankMb == nil and LAVA_TANK and F.fuelTankMissing then
+    out[#out + 1] = ("No " .. LAVA_TANK .. " on the network"):sub(1, 47)
   elseif F.tankMb == nil then out[#out + 1] = "No tank on the network: modem on it, red"
   elseif F.lowFuel then out[#out + 1] = "Lava is low: refill the tank" end
   if (F.burnerN or 0) > 0 then
