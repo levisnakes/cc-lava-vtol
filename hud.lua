@@ -40,7 +40,7 @@ end
 
 -- ============================================================ overlay
 
-local VERSION = "2.1.0"
+local VERSION = "2.1.1"
 local OVERLAY = "advancedperipherals:overlay"
 
 local glasses = peripheral.find("smart_glasses")
@@ -54,7 +54,27 @@ end
 ov.clear()
 ov.setAutoUpdate(false) -- one batched update per frame
 
-local function set(obj, key, value) obj["set" .. key:sub(1, 1):upper() .. key:sub(2)](value) end
+-- Text can't be hidden with opacity: Minecraft draws text whose colour has
+-- (almost) no alpha as fully solid. So text is hidden by blanking it, and the
+-- wanted content is kept to put back when it is shown again.
+local isText, textContent, textHidden = {}, {}, {}
+local function rawSet(obj, key, value) obj["set" .. key:sub(1, 1):upper() .. key:sub(2)](value) end
+local function set(obj, key, value)
+  if isText[obj] then
+    if key == "content" then
+      textContent[obj] = value
+      if textHidden[obj] then return end
+    elseif key == "opacity" then
+      local hide = value <= 0.01
+      if hide ~= (textHidden[obj] or false) then
+        textHidden[obj] = hide
+        rawSet(obj, "content", hide and "" or (textContent[obj] or ""))
+      end
+      return
+    end
+  end
+  rawSet(obj, key, value)
+end
 local function props(obj, t) for k, v in pairs(t) do set(obj, k, v) end end
 local function unpack2(a, b) if type(a) == "table" then return a[1], a[2] end return a, b end
 
@@ -89,7 +109,9 @@ do
 end
 
 local function text(x, y, s, colour)
-  return ov.createText({ x = x, y = y, content = s or "", color = colour or COLOUR, shadow = true })
+  local obj = ov.createText({ x = x, y = y, content = s or "", color = colour or COLOUR, shadow = true })
+  isText[obj], textContent[obj] = true, s or ""
+  return obj
 end
 local function line(x1, y1, x2, y2, colour, width, opacity)
   return ov.createLine({ x = x1, y = y1, endX = x2, endY = y2, width = width or 1, color = colour or COLOUR, opacity = opacity or 1 })
@@ -123,6 +145,7 @@ local TAPE_X, LX, RX, BY, TX, TY0, TTOP, LIFT_X, LIFT_Y, FX
 local function build()
   ov.clear()
   O = {}
+  isText, textContent, textHidden = {}, {}, {}
 
   -- centre: plane symbol (a small "W") - fixed
   do

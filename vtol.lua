@@ -80,7 +80,7 @@ end
 
 -- ============================================================ setup
 
-local VERSION = "2.5.0"
+local VERSION = "2.5.1"
 local args = { ... }
 if args[1] == "log" then LOG = true end
 
@@ -1074,6 +1074,7 @@ local function problems()
     if not any then out[#out + 1] = "Tap BURNERS and pick the basin's burner"
     elseif (F.burnerFuelMb or 0) == 0 then out[#out + 1] = "No diesel in any tank" end
   end
+  if HUD and F.hudKind == nil then out[#out + 1] = "HUD: no wireless/ender modem on this PC" end
   if (F.basinN or 0) > 0 and (F.generatorN or 0) == 0 then out[#out + 1] = "No cobble generator wired to the basin" end
   return out
 end
@@ -1148,6 +1149,13 @@ local function draw()
     bar(21, 10, 8, liftAvg, colours.lime)
     at(31, 10, "rear " .. F.rearN)
     bar(39, 10, math.max(W - 40, 4), F.rear, colours.lightBlue)
+    if HUD then
+      if F.hudKind == "ender" then
+        at(2, 11, "HUD: sending on ender modem", colours.lightGrey)
+      elseif F.hudKind == "wireless" then
+        at(2, 11, "HUD: wireless modem - use ender if NO LINK", colours.orange)
+      end
+    end
   end
 
   -- problems, or the all-clear
@@ -1522,9 +1530,16 @@ end
 -- on rednet through a wireless / ender modem (the glasses run vtol-hud).
 local function hudModem()
   local m = peripheral.find("modem", function(_, p) return p.isWireless and p.isWireless() end)
-  if not m then return nil end
+  if not m then F.hudKind = nil return nil end
   local name = peripheral.getName(m)
   if not rednet.isOpen(name) then rednet.open(name) end
+  -- an ender modem has no range; a plain wireless one on a Sable ship may
+  -- measure its range from where the ship is stored, far away
+  local ender = false
+  for _, ty in ipairs({ peripheral.getType(name) }) do
+    if type(ty) == "string" and ty:find("ender", 1, true) then ender = true end
+  end
+  F.hudKind = ender and "ender" or "wireless"
   return name
 end
 
@@ -1547,7 +1562,8 @@ local function hudLoop()
         pos = { x = s.position.x, y = s.position.y, z = s.position.z },
         warn = list[1], warnN = #list,
       }
-      pcall(rednet.broadcast, packet, HUD_PROTOCOL)
+      local ok = pcall(rednet.broadcast, packet, HUD_PROTOCOL)
+      if ok then F.hudSent = (F.hudSent or 0) + 1 end
     end
     sleep(0.1)
   end
