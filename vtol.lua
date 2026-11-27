@@ -25,6 +25,7 @@ MANUAL_STEP = 2           -- W/S/A/D change the manual speed by this much
 SPACE_LEVEL = 10          -- holding SPACE: rear thrust at this level (0-15) and PLANE mode
 CTRL_LEVEL = 15           -- holding CTRL: rear thrust at this level (0-15) and PLANE mode
 PLANE_ASSIST_SPEED = 90   -- PLANE mode: below this speed the lift thrusters stop it sinking (0 = never)
+PLANE_ASSIST_TIME = 10    -- ... but only for this many seconds after switching to PLANE mode, then never (0 = no limit)
 TURN_BOOST = 1.0          -- PLANE mode: lift thrusters push into the turn while A / D are held (0 = off, 1 = full)
 
 -- Flaps (PLANE mode). Typewriter keys -> this computer -> Redstone Links
@@ -80,7 +81,7 @@ end
 
 -- ============================================================ setup
 
-local VERSION = "2.5.1"
+local VERSION = "2.6.0"
 local args = { ... }
 if args[1] == "log" then LOG = true end
 
@@ -326,6 +327,7 @@ local function enterPlane()
   if F.mode ~= "plane" then
     F.held, F.throttle = {}, 0
     setMode("plane", "PLANE: UP/DOWN throttle, CTRL boost, H hover")
+    F.planeStart = os.clock()
   end
   return true
 end
@@ -596,18 +598,25 @@ local function step(s)
     local airspeed = dot(F.vel, fw)
     local fade = 0
     if PLANE_ASSIST_SPEED > 0 then fade = clamp((PLANE_ASSIST_SPEED - airspeed) / (0.25 * PLANE_ASSIST_SPEED), 0, 1) end
-    F.assist = fade
+    -- the lift thrusters only help for the first PLANE_ASSIST_TIME seconds,
+    -- fading out over the last 2, then it is a plane however slow it goes
+    local window = 1
+    if PLANE_ASSIST_TIME > 0 then
+      window = clamp((PLANE_ASSIST_TIME - (os.clock() - (F.planeStart or os.clock()))) / 2, 0, 1)
+    end
+    fade = fade * window
+    F.assist, F.assistWindow = fade, window
     planeFlaps(s, fLocal, dt)
     -- turn boost: while A / D are held, the lift thrusters push along the
     -- banked "up", which points into the turn - a much tighter turn at speed
-    local turning = F.fbw and F.bankT and math.abs(F.bankT) > 1 and TURN_BOOST > 0
+    local turning = F.fbw and F.bankT and math.abs(F.bankT) > 1 and TURN_BOOST > 0 and window > 0
     local boost = 0
     if turning then
       local liftMax = 0
       for _, t in ipairs(lifts) do liftMax = liftMax + t.maxForce end
-      boost = TURN_BOOST * liftMax * math.abs(math.sin(math.rad(F.bank or 0)))
+      boost = TURN_BOOST * liftMax * math.abs(math.sin(math.rad(F.bank or 0))) * window
     end
-    local share = math.max(fade, turning and 1 or 0)   -- how much the thrusters steer too
+    local share = math.max(fade, turning and window or 0)   -- how much the thrusters steer too
     if share > 0 and #lifts > 0 then
       -- stop it sinking (never push it up), and turn it the way fly-by-wire
       -- wants, so the lift thrusters help the pilot instead of holding it level
@@ -1073,6 +1082,9 @@ local function problems()
     for _, b in ipairs(F.burnerList or {}) do if isDieselBurner(b) then any = true end end
     if not any then out[#out + 1] = "Tap BURNERS and pick the basin's burner"
     elseif (F.burnerFuelMb or 0) == 0 then out[#out + 1] = "No diesel in any tank" end
+  end
+  if F.mode == "plane" and (F.assistWindow or 1) == 0 and F.vel and len(F.vel) < 60 and F.vel.y < -1 then
+    table.insert(out, 1, "Too slow: throttle up or press H")
   end
   if HUD and F.hudKind == nil then out[#out + 1] = "HUD: no wireless/ender modem on this PC" end
   if (F.basinN or 0) > 0 and (F.generatorN or 0) == 0 then out[#out + 1] = "No cobble generator wired to the basin" end
