@@ -7,7 +7,7 @@
 --   top           sliding compass tape, heading, warnings
 --   left / right  speed / height boxes with climb
 --   bottom left   15-bar throttle with afterburner (CTRL) and lift assist
---   bottom right  fuel; top left mode
+--   bottom right  fuel; top right mode (top left is left for a minimap)
 
 HUD_PROTOCOL = "lavavtol-hud"   -- must match HUD_PROTOCOL in vtol.lua
 COLOUR = 0x7CFFB2               -- HUD green
@@ -38,7 +38,7 @@ end
 
 -- ============================================================ overlay
 
-local VERSION = "2.0.0"
+local VERSION = "2.0.1"
 local OVERLAY = "advancedperipherals:overlay"
 
 local glasses = peripheral.find("smart_glasses")
@@ -56,9 +56,27 @@ local function set(obj, key, value) obj["set" .. key:sub(1, 1):upper() .. key:su
 local function props(obj, t) for k, v in pairs(t) do set(obj, k, v) end end
 local function unpack2(a, b) if type(a) == "table" then return a[1], a[2] end return a, b end
 
-local W, H = unpack2(ov.getGuiSize())
-W, H = W or 427, H or 240
-local cx, cy = math.floor(W / 2), math.floor(H / 2)
+-- getGuiSize gives the window in real pixels plus the GUI scale; the overlay
+-- draws in GUI-scaled units. The size is 0 until the client has sent it.
+local function guiSize()
+  local a, b, c = ov.getGuiSize()
+  if type(a) == "table" then a, b, c = a[1], a[2], a[3] end
+  if not a or not b or a <= 0 or b <= 0 then return nil end
+  local scale = (c and c > 0) and c or 1
+  return math.floor(a / scale), math.floor(b / scale)
+end
+
+local W, H, cx, cy
+do
+  local w, h
+  for _ = 1, 40 do                  -- up to 10 s for the client to report its window
+    w, h = guiSize()
+    if w then break end
+    sleep(0.25)
+  end
+  W, H = w or 427, h or 240
+  cx, cy = math.floor(W / 2), math.floor(H / 2)
+end
 
 local function text(x, y, s, colour)
   return ov.createText({ x = x, y = y, content = s or "", color = colour or COLOUR, shadow = true })
@@ -85,102 +103,113 @@ end
 -- ============================================================ instruments
 
 local O = {}
-
--- centre: plane symbol (a small "W") - fixed
-do
-  local c = COLOUR
-  line(cx - 18, cy, cx - 8, cy, c, 2)
-  line(cx - 8, cy, cx - 4, cy + 5, c, 2)
-  line(cx - 4, cy + 5, cx, cy, c, 2)
-  line(cx, cy, cx + 4, cy + 5, c, 2)
-  line(cx + 4, cy + 5, cx + 8, cy, c, 2)
-  line(cx + 8, cy, cx + 18, cy, c, 2)
-end
--- centre: the horizon, split so the middle stays clear
-O.horizonL = line(cx, cy, cx, cy, COLOUR, 1)
-O.horizonR = line(cx, cy, cx, cy, COLOUR, 1)
-O.horizonTickL = line(cx, cy, cx, cy, COLOUR, 1)
-O.horizonTickR = line(cx, cy, cx, cy, COLOUR, 1)
-
--- top: compass tape, 2 px per degree, +-40 degrees shown
 local TAPE_W, TAPE_Y = 170, 8
-local TAPE_X = cx - TAPE_W / 2
-rect(TAPE_X, TAPE_Y, TAPE_W, 16, PANEL, 0.35)
-line(TAPE_X, TAPE_Y + 16, TAPE_X + TAPE_W, TAPE_Y + 16, COLOUR, 1, 0.6)
-O.tick, O.tickLabel = {}, {}
-for i = 1, 18 do
-  O.tick[i] = line(0, 0, 0, 0, COLOUR, 1)
-  O.tickLabel[i] = text(0, 0, "", DIM)
-end
-line(cx, TAPE_Y + 17, cx - 4, TAPE_Y + 22, COLOUR, 1)   -- caret under the tape
-line(cx, TAPE_Y + 17, cx + 4, TAPE_Y + 22, COLOUR, 1)
-rect(cx - 15, TAPE_Y + 23, 30, 12, PANEL, 0.6)
-frame(cx - 15, TAPE_Y + 23, 30, 12)
-O.hdg = text(cx - 9, TAPE_Y + 25, "")
-
--- top: warning pill (red, flashing) under the heading
-O.warnBg = rect(cx - 60, TAPE_Y + 40, 120, 12, RED, 0.25)
-O.warn = text(cx - 50, TAPE_Y + 42, "", RED)
-
--- top left: mode tag, fly-by-wire under it
-rect(8, 8, 3, 13, COLOUR, 1)
-O.modeBg = rect(11, 8, 62, 13, PANEL, 0.45)
-O.mode = text(16, 11, "")
-O.fbw = text(16, 24, "", DIM)
-
--- left / right: speed and height boxes (framed, numbers right-aligned)
 local BOX_W, BOX_H = 46, 30
-local LX, RX = 26, W - 26 - BOX_W
-local BY = cy - BOX_H / 2
-rect(LX, BY, BOX_W, BOX_H, PANEL, 0.4)
-frame(LX, BY, BOX_W, BOX_H)
-text(LX, BY - 11, "SPD", DIM)
-O.spd = text(LX + 6, BY + 5, "")
-O.vs = text(LX + 6, BY + 17, "", DIM)
-rect(RX, BY, BOX_W, BOX_H, PANEL, 0.4)
-frame(RX, BY, BOX_W, BOX_H)
-text(RX + BOX_W - textW("ALT"), BY - 11, "ALT", DIM)
-O.agl = text(RX + 6, BY + 5, "")
-O.y = text(RX + 6, BY + 17, "", DIM)
--- small pointers into the boxes, toward the centre
-line(LX + BOX_W, cy, LX + BOX_W + 5, cy, COLOUR, 1)
-line(RX - 5, cy, RX, cy, COLOUR, 1)
-
--- bottom left: throttle, 15 bars stacked upward
 local SEG_H, SEG_GAP, SEG_W = 4, 1, 14
-local TX = 12
-local TY0 = H - 14                         -- bottom of the lowest bar
-local TTOP = TY0 - 15 * (SEG_H + SEG_GAP)
-rect(TX - 3, TTOP - 4, SEG_W + 6, TY0 - TTOP + 7, PANEL, 0.4)
-O.seg = {}
-for i = 1, 15 do
-  local y = TY0 - i * (SEG_H + SEG_GAP) + SEG_GAP
-  O.seg[i] = rect(TX, y, SEG_W, SEG_H, COLOUR, 0.15)
+local LIFT_W, FW = 48, 82
+local TAPE_X, LX, RX, BY, TX, TY0, TTOP, LIFT_X, LIFT_Y, FX
+
+-- every overlay object, laid out for the current W x H
+local function build()
+  ov.clear()
+  O = {}
+
+  -- centre: plane symbol (a small "W") - fixed
+  do
+    local c = COLOUR
+    line(cx - 18, cy, cx - 8, cy, c, 2)
+    line(cx - 8, cy, cx - 4, cy + 5, c, 2)
+    line(cx - 4, cy + 5, cx, cy, c, 2)
+    line(cx, cy, cx + 4, cy + 5, c, 2)
+    line(cx + 4, cy + 5, cx + 8, cy, c, 2)
+    line(cx + 8, cy, cx + 18, cy, c, 2)
+  end
+  -- centre: the horizon, split so the middle stays clear
+  O.horizonL = line(cx, cy, cx, cy, COLOUR, 1)
+  O.horizonR = line(cx, cy, cx, cy, COLOUR, 1)
+  O.horizonTickL = line(cx, cy, cx, cy, COLOUR, 1)
+  O.horizonTickR = line(cx, cy, cx, cy, COLOUR, 1)
+
+  -- top: compass tape, 2 px per degree, +-40 degrees shown
+  TAPE_X = cx - TAPE_W / 2
+  rect(TAPE_X, TAPE_Y, TAPE_W, 16, PANEL, 0.35)
+  line(TAPE_X, TAPE_Y + 16, TAPE_X + TAPE_W, TAPE_Y + 16, COLOUR, 1, 0.6)
+  O.tick, O.tickLabel = {}, {}
+  for i = 1, 18 do
+    O.tick[i] = line(0, 0, 0, 0, COLOUR, 1)
+    O.tickLabel[i] = text(0, 0, "", DIM)
+  end
+  line(cx, TAPE_Y + 17, cx - 4, TAPE_Y + 22, COLOUR, 1)   -- caret under the tape
+  line(cx, TAPE_Y + 17, cx + 4, TAPE_Y + 22, COLOUR, 1)
+  rect(cx - 15, TAPE_Y + 23, 30, 12, PANEL, 0.6)
+  frame(cx - 15, TAPE_Y + 23, 30, 12)
+  O.hdg = text(cx - 9, TAPE_Y + 25, "")
+
+  -- top: warning pill (red, flashing) under the heading
+  O.warnBg = rect(cx - 60, TAPE_Y + 40, 120, 12, RED, 0.25)
+  O.warn = text(cx - 50, TAPE_Y + 42, "", RED)
+
+  -- mode tag, fly-by-wire under it
+  -- top right: Xaero's minimap usually has the top left
+  local MX = W - 8 - 65
+  O.modeBg = rect(MX, 8, 62, 13, PANEL, 0.45)
+  rect(MX + 62, 8, 3, 13, COLOUR, 1)
+  O.mode = text(MX + 5, 11, "")
+  O.fbw = text(MX + 5, 24, "", DIM)
+
+  -- left / right: speed and height boxes (framed, numbers right-aligned)
+  LX, RX = 26, W - 26 - BOX_W
+  BY = cy - BOX_H / 2
+  rect(LX, BY, BOX_W, BOX_H, PANEL, 0.4)
+  frame(LX, BY, BOX_W, BOX_H)
+  text(LX, BY - 11, "SPD", DIM)
+  O.spd = text(LX + 6, BY + 5, "")
+  O.vs = text(LX + 6, BY + 17, "", DIM)
+  rect(RX, BY, BOX_W, BOX_H, PANEL, 0.4)
+  frame(RX, BY, BOX_W, BOX_H)
+  text(RX + BOX_W - textW("ALT"), BY - 11, "ALT", DIM)
+  O.agl = text(RX + 6, BY + 5, "")
+  O.y = text(RX + 6, BY + 17, "", DIM)
+  -- small pointers into the boxes, toward the centre
+  line(LX + BOX_W, cy, LX + BOX_W + 5, cy, COLOUR, 1)
+  line(RX - 5, cy, RX, cy, COLOUR, 1)
+
+  -- bottom left: throttle, 15 bars stacked upward
+  TX = 12
+  TY0 = H - 14                         -- bottom of the lowest bar
+  TTOP = TY0 - 15 * (SEG_H + SEG_GAP)
+  rect(TX - 3, TTOP - 4, SEG_W + 6, TY0 - TTOP + 7, PANEL, 0.4)
+  O.seg = {}
+  for i = 1, 15 do
+    local y = TY0 - i * (SEG_H + SEG_GAP) + SEG_GAP
+    O.seg[i] = rect(TX, y, SEG_W, SEG_H, COLOUR, 0.15)
+  end
+  text(TX - 2, TTOP - 15, "THR", DIM)
+  O.thr = text(TX + SEG_W + 6, TY0 - 9, "")
+  O.ab = rect(TX + SEG_W + 5, TTOP, 18, 11, RED, 0.85)
+  O.abText = text(TX + SEG_W + 8, TTOP + 2, "AB", 0xFFFFFF)
+  -- lift assist: a thin horizontal bar beside the throttle
+  LIFT_X, LIFT_Y = TX + SEG_W + 6, TTOP + 22
+  O.liftLabel = text(LIFT_X, LIFT_Y, "VTOL", DIM)
+  O.liftBg = rect(LIFT_X, LIFT_Y + 11, LIFT_W, 3, PANEL, 0.6)
+  O.lift = rect(LIFT_X, LIFT_Y + 11, 0, 3, AMBER, 1)
+
+  -- bottom right: fuel bars
+  FX = W - 96
+  O.lavaLabel = text(FX, H - 40, "LAVA", DIM)
+  O.lavaVal = text(FX + FW - 36, H - 40, "")
+  rect(FX, H - 30, FW, 3, PANEL, 0.6)
+  O.lavaBar = rect(FX, H - 30, 0, 3, 0xFF7A2F, 1)
+  O.dslLabel = text(FX, H - 22, "DIESEL", DIM)
+  O.dslVal = text(FX + FW - 36, H - 22, "")
+  O.dslBg = rect(FX, H - 12, FW, 3, PANEL, 0.6)
+  O.dslBar = rect(FX, H - 12, 0, 3, 0xFFE15C, 1)
+
+  -- link lost
+  O.linkBg = rect(cx - 34, cy + 24, 68, 14, RED, 0.25)
+  O.link = text(cx - 21, cy + 27, "NO LINK", RED)
 end
-text(TX - 2, TTOP - 15, "THR", DIM)
-O.thr = text(TX + SEG_W + 6, TY0 - 9, "")
-O.ab = rect(TX + SEG_W + 5, TTOP, 18, 11, RED, 0.85)
-O.abText = text(TX + SEG_W + 8, TTOP + 2, "AB", 0xFFFFFF)
--- lift assist: a thin horizontal bar beside the throttle
-local LIFT_X, LIFT_Y, LIFT_W = TX + SEG_W + 6, TTOP + 22, 48
-O.liftLabel = text(LIFT_X, LIFT_Y, "VTOL", DIM)
-O.liftBg = rect(LIFT_X, LIFT_Y + 11, LIFT_W, 3, PANEL, 0.6)
-O.lift = rect(LIFT_X, LIFT_Y + 11, 0, 3, AMBER, 1)
-
--- bottom right: fuel bars
-local FX, FW = W - 96, 82
-O.lavaLabel = text(FX, H - 40, "LAVA", DIM)
-O.lavaVal = text(FX + FW - 36, H - 40, "")
-rect(FX, H - 30, FW, 3, PANEL, 0.6)
-O.lavaBar = rect(FX, H - 30, 0, 3, 0xFF7A2F, 1)
-O.dslLabel = text(FX, H - 22, "DIESEL", DIM)
-O.dslVal = text(FX + FW - 36, H - 22, "")
-O.dslBg = rect(FX, H - 12, FW, 3, PANEL, 0.6)
-O.dslBar = rect(FX, H - 12, 0, 3, 0xFFE15C, 1)
-
--- link lost
-O.linkBg = rect(cx - 34, cy + 24, 68, 14, RED, 0.25)
-O.link = text(cx - 21, cy + 27, "NO LINK", RED)
+build()
 
 -- ============================================================ drawing
 
@@ -316,8 +345,22 @@ local function receiveLoop()
   end
 end
 
+-- the window or GUI scale changed: lay everything out again
+local nextSizeCheck = 0
+local function checkSize()
+  if os.clock() < nextSizeCheck then return end
+  nextSizeCheck = os.clock() + 1
+  local w, h = guiSize()
+  if w and (w ~= W or h ~= H) then
+    W, H = w, h
+    cx, cy = math.floor(W / 2), math.floor(H / 2)
+    build()
+  end
+end
+
 local function drawLoop()
   while true do
+    pcall(checkSize)
     local ok, err = pcall(draw)
     if not ok then
       term.setCursorPos(1, 3)
