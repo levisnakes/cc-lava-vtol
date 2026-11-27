@@ -77,7 +77,7 @@ end
 
 -- ============================================================ setup
 
-local VERSION = "2.3.0"
+local VERSION = "2.3.1"
 local args = { ... }
 if args[1] == "log" then LOG = true end
 
@@ -239,6 +239,17 @@ end
 local function takeOff()
   local p = here()
   if not p or not F.st.onShip then F.msg = "not on a ship" return end
+  local lifts, empty = 0, 0
+  for _, t in ipairs(F.st.thrusters or {}) do
+    if t.direction.y > 0.7 then
+      lifts = lifts + 1
+      if (t.fuel or 1) <= 0 then empty = empty + 1 end
+    end
+  end
+  if lifts > 0 and empty == lifts then
+    F.msg = "lift thrusters have no fuel: see the red lines"
+    return
+  end
   local hover = F.st.hoverThrottle
   if hover and hover > 0.95 then
     F.msg = string.format("too heavy: hovering needs %d%% of the lift thrusters", math.floor(hover * 100 + 0.5))
@@ -880,6 +891,7 @@ local function fuelLoop()
     local spare = hungry and math.max(0, total - BURNER_RESERVE_MB) or math.huge
     if #sources > 0 and spare > 0 then
       local jobs = {}
+      local badIntake = 0
       for _, t in ipairs(thrusterNames()) do
         jobs[#jobs + 1] = function()
           local okA, amount = pcall(peripheral.call, t, "getFuelAmountMb")
@@ -891,12 +903,18 @@ local function fuelLoop()
           for _, s in ipairs(sources) do
             if space <= 0 then break end
             local ok, moved = pcall(peripheral.call, t, "pullFluid", s.name, space, FUEL)
-            if ok and type(moved) == "number" then space = space - moved end
+            if ok and type(moved) == "number" then
+              space = space - moved
+            elseif not ok then
+              badIntake = badIntake + 1 -- "Fluid tank not available": modem not on the intake end
+              break
+            end
           end
           spare = spare + math.max(space, 0)
         end
       end
       if #jobs > 0 then parallel.waitForAll(table.unpack(jobs)) end
+      F.badIntake = badIntake
     end
 
     -- running out: land while there is still fuel to do it
@@ -974,6 +992,12 @@ local function problems()
   if F.liftN == 0 then out[#out + 1] = "No lift thrusters: nozzles must point down + be wired" end
   local un = s.unwiredThrusterCount or 0
   if un > 0 then out[#out + 1] = un .. " thruster(s) not wired to the Flight Controller" end
+  local empty = 0
+  for _, t in ipairs(s.thrusters or {}) do if (t.fuel or 1) <= 0 then empty = empty + 1 end end
+  if empty > 0 then out[#out + 1] = empty .. " thruster(s) have no fuel" end
+  if (F.badIntake or 0) > 0 then
+    out[#out + 1] = F.badIntake .. " can't refuel: modem must be on intake end"
+  end
   if s.hoverThrottle and s.hoverThrottle > 0.95 then
     out[#out + 1] = string.format("Too heavy: needs %d%% lift, max is 100%%", math.floor(s.hoverThrottle * 100 + 0.5))
   end
