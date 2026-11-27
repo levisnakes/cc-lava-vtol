@@ -1,16 +1,20 @@
--- Lava VTOL HUD: a flight HUD on Advanced Peripherals Smart Glasses for the
--- Lava VTOL plane. The plane's computer (vtol.lua, with a wireless or ender
--- modem) sends its flight data; this program runs ON the glasses (they need
--- an Overlay Module and an ender modem upgrade) and draws it:
+-- Lava VTOL HUD: a fighter-style flight HUD on Advanced Peripherals Smart
+-- Glasses for the Lava VTOL plane. The plane's computer (vtol.lua, with a
+-- wireless or ender modem) sends its flight data; this runs ON the glasses
+-- (Overlay Module + ender modem upgrade) and draws it:
 --
---   centre   artificial horizon + pitch ladder, plane symbol, bank
---   left     speed and climb        right   height above ground, altitude
---   top      heading                corners mode, throttle, fuel, warnings
+--   centre        plane symbol and a split horizon line - nothing else
+--   top           sliding compass tape, heading, warnings
+--   left / right  speed / height boxes with climb
+--   bottom left   15-bar throttle with afterburner (CTRL) and lift assist
+--   bottom right  fuel; top left mode
 
 HUD_PROTOCOL = "lavavtol-hud"   -- must match HUD_PROTOCOL in vtol.lua
-COLOUR = 0x42F57B               -- HUD green
-WARN_COLOUR = 0xFF5555
-DIM_COLOUR = 0xB8C7D6
+COLOUR = 0x7CFFB2               -- HUD green
+AMBER = 0xFFB347
+RED = 0xFF4D4D
+DIM = 0x9FB8C8
+PANEL = 0x061018                -- dark glass behind the instruments
 PIXELS_PER_DEGREE = 3           -- how far the horizon moves per degree of nose up/down
 LINK_TIMEOUT = 1.5              -- seconds without data before "NO LINK"
 AUTO_UPDATE = true              -- install new versions from GitHub automatically, keeping these settings
@@ -34,7 +38,7 @@ end
 
 -- ============================================================ overlay
 
-local VERSION = "1.0.0"
+local VERSION = "2.0.0"
 local OVERLAY = "advancedperipherals:overlay"
 
 local glasses = peripheral.find("smart_glasses")
@@ -59,146 +63,242 @@ local cx, cy = math.floor(W / 2), math.floor(H / 2)
 local function text(x, y, s, colour)
   return ov.createText({ x = x, y = y, content = s or "", color = colour or COLOUR, shadow = true })
 end
-local function line(colour, width)
-  return ov.createLine({ x = cx, y = cy, endX = cx, endY = cy, width = width or 1, color = colour or COLOUR, opacity = 1 })
+local function line(x1, y1, x2, y2, colour, width, opacity)
+  return ov.createLine({ x = x1, y = y1, endX = x2, endY = y2, width = width or 1, color = colour or COLOUR, opacity = opacity or 1 })
 end
 local function rect(x, y, w, h, colour, opacity)
   return ov.createRectangle({ x = x, y = y, sizeX = w, sizeY = h, color = colour, opacity = opacity or 1 })
 end
 local function show(obj, on) set(obj, "opacity", on and 1 or 0) end
+local function textW(s) return #s * 6 end   -- Minecraft's font: about 6 GUI pixels a character
 
--- ============================================================ HUD objects
+-- a box outline with notched corners (four lines + four tiny corner ticks)
+local function frame(x, y, w, h, colour)
+  local c = colour or COLOUR
+  local f = {
+    line(x + 3, y, x + w - 3, y, c, 1, 0.9), line(x + 3, y + h, x + w - 3, y + h, c, 1, 0.9),
+    line(x, y + 3, x, y + h - 3, c, 1, 0.9), line(x + w, y + 3, x + w, y + h - 3, c, 1, 0.9),
+  }
+  return f
+end
+
+-- ============================================================ instruments
 
 local O = {}
 
--- plane symbol: fixed in the middle
-O.wingL = ov.createLine({ x = cx - 34, y = cy, endX = cx - 12, endY = cy, width = 2, color = COLOUR, opacity = 1 })
-O.wingR = ov.createLine({ x = cx + 12, y = cy, endX = cx + 34, endY = cy, width = 2, color = COLOUR, opacity = 1 })
-O.finL = ov.createLine({ x = cx - 12, y = cy, endX = cx - 6, endY = cy + 6, width = 2, color = COLOUR, opacity = 1 })
-O.finR = ov.createLine({ x = cx + 12, y = cy, endX = cx + 6, endY = cy + 6, width = 2, color = COLOUR, opacity = 1 })
-O.dot = rect(cx - 1, cy - 1, 3, 3, COLOUR, 1)
-
--- horizon and pitch ladder (moved every frame)
-O.horizon = line(COLOUR, 1)
-local LADDER = { -20, -10, 10, 20 }
-O.ladder, O.ladderL, O.ladderR = {}, {}, {}
-for i, p in ipairs(LADDER) do
-  O.ladder[i] = line(COLOUR, 1)
-  O.ladderL[i] = text(0, 0, tostring(math.abs(p)))
-  O.ladderR[i] = text(0, 0, tostring(math.abs(p)))
+-- centre: plane symbol (a small "W") - fixed
+do
+  local c = COLOUR
+  line(cx - 18, cy, cx - 8, cy, c, 2)
+  line(cx - 8, cy, cx - 4, cy + 5, c, 2)
+  line(cx - 4, cy + 5, cx, cy, c, 2)
+  line(cx, cy, cx + 4, cy + 5, c, 2)
+  line(cx + 4, cy + 5, cx + 8, cy, c, 2)
+  line(cx + 8, cy, cx + 18, cy, c, 2)
 end
-O.bankText = text(cx - 20, cy + 52, "")
+-- centre: the horizon, split so the middle stays clear
+O.horizonL = line(cx, cy, cx, cy, COLOUR, 1)
+O.horizonR = line(cx, cy, cx, cy, COLOUR, 1)
+O.horizonTickL = line(cx, cy, cx, cy, COLOUR, 1)
+O.horizonTickR = line(cx, cy, cx, cy, COLOUR, 1)
 
--- heading (top)
-O.hdgBg = rect(cx - 34, 6, 68, 14, 0x000000, 0.35)
-O.hdg = text(cx - 28, 9, "")
+-- top: compass tape, 2 px per degree, +-40 degrees shown
+local TAPE_W, TAPE_Y = 170, 8
+local TAPE_X = cx - TAPE_W / 2
+rect(TAPE_X, TAPE_Y, TAPE_W, 16, PANEL, 0.35)
+line(TAPE_X, TAPE_Y + 16, TAPE_X + TAPE_W, TAPE_Y + 16, COLOUR, 1, 0.6)
+O.tick, O.tickLabel = {}, {}
+for i = 1, 18 do
+  O.tick[i] = line(0, 0, 0, 0, COLOUR, 1)
+  O.tickLabel[i] = text(0, 0, "", DIM)
+end
+line(cx, TAPE_Y + 17, cx - 4, TAPE_Y + 22, COLOUR, 1)   -- caret under the tape
+line(cx, TAPE_Y + 17, cx + 4, TAPE_Y + 22, COLOUR, 1)
+rect(cx - 15, TAPE_Y + 23, 30, 12, PANEL, 0.6)
+frame(cx - 15, TAPE_Y + 23, 30, 12)
+O.hdg = text(cx - 9, TAPE_Y + 25, "")
 
--- speed (left) and height (right)
-local LX, RX = cx - 150, cx + 92
-O.spdBg = rect(LX - 4, cy - 16, 62, 34, 0x000000, 0.35)
-O.spdLabel = text(LX, cy - 13, "SPD", DIM_COLOUR)
-O.spd = text(LX + 22, cy - 13, "")
-O.vs = text(LX, cy + 3, "")
-O.altBg = rect(RX - 4, cy - 16, 64, 34, 0x000000, 0.35)
-O.aglLabel = text(RX, cy - 13, "AGL", DIM_COLOUR)
-O.agl = text(RX + 22, cy - 13, "")
-O.alt = text(RX, cy + 3, "")
+-- top: warning pill (red, flashing) under the heading
+O.warnBg = rect(cx - 60, TAPE_Y + 40, 120, 12, RED, 0.25)
+O.warn = text(cx - 50, TAPE_Y + 42, "", RED)
 
--- mode (top left)
-O.modeBg = rect(6, 6, 74, 14, COLOUR, 0.25)
-O.mode = text(10, 9, "")
+-- top left: mode tag, fly-by-wire under it
+rect(8, 8, 3, 13, COLOUR, 1)
+O.modeBg = rect(11, 8, 62, 13, PANEL, 0.45)
+O.mode = text(16, 11, "")
+O.fbw = text(16, 24, "", DIM)
 
--- throttle (bottom left): 15 steps
-local TX, TY, TH = 10, H - 76, 60
-O.thrBg = rect(TX, TY, 8, TH, 0x000000, 0.45)
-O.thrFill = rect(TX, TY + TH, 8, 0, COLOUR, 0.9)
-O.thrText = text(TX + 12, TY + TH - 9, "")
-O.boost = text(TX + 12, TY + TH - 21, "BOOST", WARN_COLOUR)
-O.assist = text(TX + 12, TY, "")
-O.fbw = text(TX + 12, TY + 12, "")
+-- left / right: speed and height boxes (framed, numbers right-aligned)
+local BOX_W, BOX_H = 46, 30
+local LX, RX = 26, W - 26 - BOX_W
+local BY = cy - BOX_H / 2
+rect(LX, BY, BOX_W, BOX_H, PANEL, 0.4)
+frame(LX, BY, BOX_W, BOX_H)
+text(LX, BY - 11, "SPD", DIM)
+O.spd = text(LX + 6, BY + 5, "")
+O.vs = text(LX + 6, BY + 17, "", DIM)
+rect(RX, BY, BOX_W, BOX_H, PANEL, 0.4)
+frame(RX, BY, BOX_W, BOX_H)
+text(RX + BOX_W - textW("ALT"), BY - 11, "ALT", DIM)
+O.agl = text(RX + 6, BY + 5, "")
+O.y = text(RX + 6, BY + 17, "", DIM)
+-- small pointers into the boxes, toward the centre
+line(LX + BOX_W, cy, LX + BOX_W + 5, cy, COLOUR, 1)
+line(RX - 5, cy, RX, cy, COLOUR, 1)
 
--- fuel (bottom right)
-O.lava = text(W - 96, H - 30, "")
-O.diesel = text(W - 96, H - 18, "")
+-- bottom left: throttle, 15 bars stacked upward
+local SEG_H, SEG_GAP, SEG_W = 4, 1, 14
+local TX = 12
+local TY0 = H - 14                         -- bottom of the lowest bar
+local TTOP = TY0 - 15 * (SEG_H + SEG_GAP)
+rect(TX - 3, TTOP - 4, SEG_W + 6, TY0 - TTOP + 7, PANEL, 0.4)
+O.seg = {}
+for i = 1, 15 do
+  local y = TY0 - i * (SEG_H + SEG_GAP) + SEG_GAP
+  O.seg[i] = rect(TX, y, SEG_W, SEG_H, COLOUR, 0.15)
+end
+text(TX - 2, TTOP - 15, "THR", DIM)
+O.thr = text(TX + SEG_W + 6, TY0 - 9, "")
+O.ab = rect(TX + SEG_W + 5, TTOP, 18, 11, RED, 0.85)
+O.abText = text(TX + SEG_W + 8, TTOP + 2, "AB", 0xFFFFFF)
+-- lift assist: a thin horizontal bar beside the throttle
+local LIFT_X, LIFT_Y, LIFT_W = TX + SEG_W + 6, TTOP + 22, 48
+O.liftLabel = text(LIFT_X, LIFT_Y, "VTOL", DIM)
+O.liftBg = rect(LIFT_X, LIFT_Y + 11, LIFT_W, 3, PANEL, 0.6)
+O.lift = rect(LIFT_X, LIFT_Y + 11, 0, 3, AMBER, 1)
 
--- warning (bottom middle) and link
-O.warn = text(cx - 80, H - 30, "", WARN_COLOUR)
-O.link = text(cx - 22, cy - 40, "NO LINK", WARN_COLOUR)
+-- bottom right: fuel bars
+local FX, FW = W - 96, 82
+O.lavaLabel = text(FX, H - 40, "LAVA", DIM)
+O.lavaVal = text(FX + FW - 36, H - 40, "")
+rect(FX, H - 30, FW, 3, PANEL, 0.6)
+O.lavaBar = rect(FX, H - 30, 0, 3, 0xFF7A2F, 1)
+O.dslLabel = text(FX, H - 22, "DIESEL", DIM)
+O.dslVal = text(FX + FW - 36, H - 22, "")
+O.dslBg = rect(FX, H - 12, FW, 3, PANEL, 0.6)
+O.dslBar = rect(FX, H - 12, 0, 3, 0xFFE15C, 1)
+
+-- link lost
+O.linkBg = rect(cx - 34, cy + 24, 68, 14, RED, 0.25)
+O.link = text(cx - 21, cy + 27, "NO LINK", RED)
 
 -- ============================================================ drawing
 
-local DIRS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
+local DIRS = { [0] = "N", [90] = "E", [180] = "S", [270] = "W" }
 local MODES = {
-  off = "OFF", takeoff = "TAKE OFF", hover = "HOVER", ["goto"] = "GOTO", land = "LAND",
+  off = "PARKED", takeoff = "TAKEOFF", hover = "HOVER", ["goto"] = "AUTO", land = "LANDING",
   manual = "MANUAL", level = "LEVEL", plane = "PLANE",
 }
 local data, lastData = nil, -math.huge
 
-local function fmt(n, f) return n and string.format(f, n) or "--" end
+local function num(n, f) return n and string.format(f, n) or "--" end
+local function right(obj, xRight, s) props(obj, { content = s, x = xRight - textW(s) }) end
 
--- a horizon-like line at `pitch` degrees: centred on the screen centre,
--- moved along the "down" normal and tilted by the bank
-local function placePitchLine(obj, nose, bank, pitch, halfLen)
+local function drawHorizon(nose, bank)
   local b = math.rad(bank)
-  local dx, dy = math.cos(b), -math.sin(b)        -- along the line (bank right: right end up)
-  local nx, ny = math.sin(b), math.cos(b)         -- towards the ground
-  local off = (nose - pitch) * PIXELS_PER_DEGREE
+  local dx, dy = math.cos(b), -math.sin(b)            -- along the horizon (bank right: right end up)
+  local nx, ny = math.sin(b), math.cos(b)             -- towards the ground
+  local off = math.max(-70, math.min(70, nose * PIXELS_PER_DEGREE))
   local mx, my = cx + nx * off, cy + ny * off
-  props(obj, { x = mx - dx * halfLen, y = my - dy * halfLen, endX = mx + dx * halfLen, endY = my + dy * halfLen })
-  return mx, my, dx, dy, off
+  local gap, len = 34, 120
+  props(O.horizonL, { x = mx - dx * len, y = my - dy * len, endX = mx - dx * gap, endY = my - dy * gap })
+  props(O.horizonR, { x = mx + dx * gap, y = my + dy * gap, endX = mx + dx * len, endY = my + dy * len })
+  -- short ticks pointing at the ground at the inner ends
+  props(O.horizonTickL, { x = mx - dx * gap, y = my - dy * gap, endX = mx - dx * gap + nx * 5, endY = my - dy * gap + ny * 5 })
+  props(O.horizonTickR, { x = mx + dx * gap, y = my + dy * gap, endX = mx + dx * gap + nx * 5, endY = my + dy * gap + ny * 5 })
+end
+
+local function drawTape(heading)
+  local first = math.floor((heading - 40) / 5) * 5
+  local i = 0
+  for deg = first, first + 85, 5 do
+    i = i + 1
+    if i > #O.tick then break end
+    local x = cx + (deg - heading) * 2
+    local inside = x >= TAPE_X + 2 and x <= TAPE_X + TAPE_W - 2
+    local d = deg % 360
+    local major = d % 10 == 0
+    props(O.tick[i], { x = x, y = TAPE_Y + 16, endX = x, endY = TAPE_Y + (major and 10 or 13), opacity = inside and 1 or 0 })
+    local label = ""
+    if d % 30 == 0 then label = DIRS[d] or tostring(math.floor(d / 10)) end
+    props(O.tickLabel[i], { content = label, x = x - textW(label) / 2 + 1, y = TAPE_Y + 2,
+                            opacity = (inside and label ~= "" and math.abs(x - cx) > 14) and 1 or 0 })
+  end
+  for j = i + 1, #O.tick do show(O.tick[j], false) show(O.tickLabel[j], false) end
 end
 
 local function draw()
   local now = os.clock()
   local linked = data ~= nil and now - lastData < LINK_TIMEOUT
+  local blink = math.floor(now * 3) % 2 == 0
   show(O.link, not linked)
+  show(O.linkBg, not linked)
   if not data then
+    show(O.warn, false) show(O.warnBg, false) show(O.ab, false) show(O.abText, false)
     ov.update()
     return
   end
   local d = data
-  local nose, bank = d.nose or 0, d.bank or 0
 
-  -- horizon + ladder (hidden outside the middle of the view)
-  local _, _, _, _, off = placePitchLine(O.horizon, nose, bank, 0, 110)
-  show(O.horizon, math.abs(off) < 90)
-  for i, p in ipairs(LADDER) do
-    local mx, my, dx, dy, o = placePitchLine(O.ladder[i], nose, bank, p, 22)
-    local on = math.abs(o) < 80
-    show(O.ladder[i], on)
-    show(O.ladderL[i], on)
-    show(O.ladderR[i], on)
-    props(O.ladderL[i], { x = mx - dx * 36 - 6, y = my - dy * 36 - 4 })
-    props(O.ladderR[i], { x = mx + dx * 30, y = my + dy * 30 - 4 })
-  end
-  local bankWord = math.abs(bank) < 2 and "LEVEL" or string.format("%d %s", math.floor(math.abs(bank) + 0.5), bank > 0 and "R" or "L")
-  set(O.bankText, "content", "BANK " .. bankWord)
+  drawHorizon(d.nose or 0, d.bank or 0)
+  local hdg = (d.heading or 0) % 360
+  drawTape(hdg)
+  props(O.hdg, { content = string.format("%03d", math.floor(hdg + 0.5) % 360) })
 
-  -- heading, speed, height
-  local h = d.heading or 0
-  set(O.hdg, "content", string.format("%03d %s", math.floor(h + 0.5) % 360, DIRS[math.floor((h + 22.5) / 45) % 8 + 1]))
-  set(O.spd, "content", fmt(d.speed, "%.0f"))
-  set(O.vs, "content", "VS " .. fmt(d.climb, "%+.1f"))
-  set(O.agl, "content", fmt(d.agl, "%.0f"))
-  set(O.alt, "content", "Y  " .. fmt(d.y, "%.0f"))
+  -- speed / height
+  right(O.spd, LX + BOX_W - 6, num(d.speed, "%.0f"))
+  local vs = d.climb or 0
+  right(O.vs, LX + BOX_W - 6, (vs >= 0 and "^" or "v") .. num(math.abs(vs), "%.1f"))
+  right(O.agl, RX + BOX_W - 6, num(d.agl, "%.0f"))
+  right(O.y, RX + BOX_W - 6, "Y" .. num(d.y, "%.0f"))
 
-  -- mode, throttle, assists
+  -- mode / fly-by-wire
   set(O.mode, "content", MODES[d.mode] or tostring(d.mode):upper())
-  local level = math.floor((d.rear or 0) * 15 + 0.5)
-  local fill = math.floor(TH * (d.rear or 0) + 0.5)
-  props(O.thrFill, { y = TY + TH - fill, sizeY = fill, color = d.boost and WARN_COLOUR or COLOUR })
-  set(O.thrText, "content", d.mode == "plane" and string.format("THR %d", level) or "")
-  show(O.boost, d.boost)
-  set(O.assist, "content", (d.assist or 0) > 0 and string.format("LIFT %d%%", math.floor(d.assist * 100 + 0.5)) or "")
-  set(O.fbw, "content", d.mode == "plane" and (d.fbw and "FBW" or "MANUAL FLAPS") or "")
+  set(O.fbw, "content", d.mode == "plane" and (d.fbw and "FBW" or "DIRECT") or "")
 
-  -- fuel and the first problem the plane's computer reports
-  set(O.lava, "content", "LAVA " .. fmt(d.lava, "%.0f"))
-  set(O.diesel, "content", d.diesel and d.diesel > 0 and ("DSL  " .. fmt(d.diesel, "%.0f")) or "")
+  -- throttle: lit bars green to 8, amber to 12, red to 15; all red on afterburner
+  local level = math.floor((d.rear or 0) * 15 + 0.5)
+  for i = 1, 15 do
+    local lit = i <= level
+    local c = d.boost and RED or (i <= 8 and COLOUR or (i <= 12 and AMBER or RED))
+    props(O.seg[i], { color = c, opacity = lit and (d.boost and (blink and 1 or 0.7) or 0.95) or 0.15 })
+  end
+  right(O.thr, TX + SEG_W + 6 + textW("15"), string.format("%d", level))
+  show(O.ab, d.boost and blink)
+  show(O.abText, d.boost)
+
+  -- lift assist (the bottom thrusters helping in PLANE mode, or hovering)
+  local lift = d.mode == "plane" and (d.assist or 0) or ((d.mode ~= "off" and d.mode ~= "plane") and 1 or 0)
+  set(O.lift, "sizeX", math.floor(LIFT_W * lift + 0.5))
+  show(O.lift, lift > 0.01)
+  show(O.liftLabel, lift > 0)
+  show(O.liftBg, lift > 0)
+
+  -- fuel: bars against a full Create tank (8 buckets per block isn't known here, so 32000 = full bar)
+  local lava = d.lava or 0
+  set(O.lavaVal, "content", num(d.lava and d.lava / 1000, "%.1fB"))
+  set(O.lavaBar, "sizeX", math.floor(FW * math.min(1, lava / 32000) + 0.5))
+  set(O.lavaBar, "color", lava < 2000 and (blink and RED or 0xFF7A2F) or 0xFF7A2F)
+  show(O.lavaBar, lava >= 16)
+  local dsl = d.diesel
+  local hasDsl = dsl ~= nil and dsl > 0
+  show(O.dslLabel, hasDsl) show(O.dslVal, hasDsl) show(O.dslBg, hasDsl) show(O.dslBar, hasDsl)
+  if hasDsl then
+    set(O.dslVal, "content", string.format("%.1fB", dsl / 1000))
+    set(O.dslBar, "sizeX", math.floor(FW * math.min(1, dsl / 32000) + 0.5))
+  end
+
+  -- warning pill, flashing
   local warn = d.warn or ""
-  if #warn > 34 then warn = warn:sub(1, 33) .. "." end
-  set(O.warn, "content", warn)
-  props(O.warn, { x = cx - #warn * 3 })
+  if #warn > 30 then warn = warn:sub(1, 29) .. "." end
+  local on = warn ~= ""
+  if on then
+    local w = textW(warn) + 12
+    props(O.warnBg, { x = cx - w / 2, sizeX = w, opacity = blink and 0.35 or 0.2 })
+    props(O.warn, { content = warn, x = cx - textW(warn) / 2 + 1, opacity = 1 })
+  else
+    show(O.warnBg, false) show(O.warn, false)
+  end
 
   ov.update()
 end

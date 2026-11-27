@@ -69,4 +69,6 @@ wget https://raw.githubusercontent.com/levisnakes/cc-lava-vtol/main/hud.lua star
 
 ![HUD](docs/hud.png)
 
-Artificial horizon with a pitch ladder, bank, heading, speed and climb, height above ground and altitude, mode, throttle (+ BOOST), lift assist, fly-by-wire, fuel, and the plane's first warning. "NO LINK" when nothing has arrived for 1.5 s.
+Clean centre (plane symbol + split horizon only); compass tape and heading on top; framed speed / height boxes with climb at the edges; a 15-bar throttle (green, amber, red, all red + AB on CTRL boost) with the VTOL lift assist; fuel bars; mode tag; flashing warning pill; NO LINK when the plane goes quiet.
+
+![Afterburner](docs/hud_boost.png)
